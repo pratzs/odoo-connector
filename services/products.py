@@ -9,6 +9,7 @@ from difflib import SequenceMatcher
 from datetime import datetime, timedelta
 from models import Shop, ProductMap, AppSetting, ClearanceMirror, db
 from utils import get_odoo_connection, log_event, setup_shopify_session, get_config, get_shop_company_id, q_default
+from services.brands import resolve_vendor
 
 
 # =====================================================
@@ -401,7 +402,7 @@ def sync_product_batch_task(shop_url, batch_ids, batch_name):
                      'prod_auto_create', 'prod_auto_publish',
                      'prod_sync_meta_original_price', 'prod_sync_meta_vendor_code',
                      'prod_sync_meta_qty_per_pack', 'prod_sync_meta_pack_size',
-                     'prod_exclusion_rules'}
+                     'prod_exclusion_rules', 'prod_vendor_brand_detection', 'brand_aliases'}
         _rows = AppSetting.query.filter(
             AppSetting.shop_url == shop_url,
             AppSetting.key.in_(_cfg_keys)
@@ -421,6 +422,9 @@ def sync_product_batch_task(shop_url, batch_ids, batch_name):
             'tags':                _raw.get('prod_sync_tags', False),
             'images':              _raw.get('prod_sync_images', False),
             'vendor':              _raw.get('prod_sync_vendor', True),
+            # Vendor = real brand read from the product name (services/brands.py) instead of the first word.
+            'brand_detection':     _raw.get('prod_vendor_brand_detection', False),
+            'brand_aliases':       _raw.get('brand_aliases', '') or '',
             'barcode':             _raw.get('prod_sync_barcode', True),
             'auto_create':         _raw.get('prod_auto_create', False),
             'auto_publish':        _raw.get('prod_auto_publish', False),
@@ -677,7 +681,10 @@ def process_product_data(p, odoo, shop_url, cfg, uom_map, categ_map, tag_map, db
         pm = None
 
     product_name = p.get('name', 'Unknown')
-    vendor_name = product_name.split(' ')[0] if product_name else "Worthy"
+    if cfg.get('brand_detection'):
+        vendor_name = resolve_vendor(product_name, cfg.get('brand_aliases', ''))[0]
+    else:
+        vendor_name = product_name.split(' ')[0] if product_name else "Worthy"
 
     # --- UPDATED: Strict Variant Logic ---
     # --- UPDATED: Strict Variant Logic ---
