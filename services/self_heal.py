@@ -50,7 +50,7 @@ SETTLING
 
 import json
 import smtplib
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 
 import shopify
@@ -183,6 +183,47 @@ def _active_not_on_pos():
         if len(batch) < 250:
             break
     return out
+
+
+POS_PER_RUN = 40          # one worker serves orders and stock too: stay short
+POS_GIVE_UP_AFTER = 3     # this many in a row not kept = Shopify is refusing
+POS_RETRY_DAYS = 7
+
+
+def _publish_to_pos(targets, shop_url):
+    """Move 'web' products to 'global', checking Shopify actually kept it.
+
+    Shopify can accept the save and keep the product on 'web'. Without the
+    read-back every run redid the whole catalogue (~1,800 products, ~19 min on
+    the single worker). Returns (fixed, failed, not_kept, paused).
+    """
+    from utils import set_config
+    paused_until = str(get_config('self_heal_pos_paused_until', '', shop_url=shop_url) or '')
+    if paused_until > datetime.utcnow().strftime('%Y-%m-%d'):
+        return [], [], [], True
+
+    skip = {str(i) for i in (get_config('self_heal_pos_not_kept', [], shop_url=shop_url) or [])}
+    fixed, bad, not_kept = [], [], []
+    for t in [t for t in targets if str(t['id']) not in skip][:POS_PER_RUN]:
+        try:
+            prod = shopify.Product.find(int(t['id']))
+            prod.published_scope = 'global'
+            if not prod.save():
+                bad.append(t['sku'] or t['id'])
+            elif shopify.Product.find(int(t['id'])).published_scope == 'global':
+                fixed.append(t['sku'] or t['id'])
+            else:
+                not_kept.append(t['sku'] or t['id'])
+                skip.add(str(t['id']))
+        except Exception as e:
+            bad.append(f"{t['sku']}: {e}")
+        if not fixed and len(not_kept) + len(bad) >= POS_GIVE_UP_AFTER:
+            until = (datetime.utcnow() + timedelta(days=POS_RETRY_DAYS)).strftime('%Y-%m-%d')
+            set_config('self_heal_pos_paused_until', until, shop_url=shop_url)
+            return fixed, bad, not_kept, True
+    if not_kept:
+        set_config('self_heal_pos_not_kept', sorted(skip)[-5000:], shop_url=shop_url)
+    return fixed, bad, not_kept, False
 
 
 def _uncounted_stock_locations(odoo, shop_url, company_id):
@@ -430,24 +471,23 @@ def perform_self_heal(shop_url, apply_changes=True):
         from services.stock_visibility import hidden_product_ids
         _held = hidden_product_ids(shop_url)
         no_pos = [t for t in no_pos if str(t['id']) not in _held]
-        fixed, bad = [], []
-        for t in no_pos:
-            if not apply_changes:
-                fixed.append(t['sku'] or t['id'])
-                continue
-            try:
-                prod = shopify.Product.find(int(t['id']))
-                prod.published_scope = 'global'
-                (fixed if prod.save() else bad).append(t['sku'] or t['id'])
-            except Exception as e:
-                bad.append(f"{t['sku']}: {e}")
+        not_kept, paused = [], False
+        if apply_changes:
+            fixed, bad, not_kept, paused = _publish_to_pos(no_pos, shop_url)
+        else:
+            fixed, bad = [t['sku'] or t['id'] for t in no_pos], []
         report['pos_published'] = fixed
         report['pos_publish_failed'] = bad
-        if no_pos:
+        if paused and (not_kept or bad):
             log_event('Self-Heal', 'Warning',
-                      f"{len(no_pos)} ACTIVE product(s) were not on the Point of Sale channel. "
+                      f"Shopify is not keeping Point of Sale publishing ({len(no_pos)} products are "
+                      f"online only). Paused for {POS_RETRY_DAYS} days. Check the Point of Sale "
+                      f"sales channel and the app's permissions.", shop_url=shop_url)
+        elif no_pos and not paused:
+            log_event('Self-Heal', 'Info',
+                      f"Point of Sale: {len(no_pos)} product(s) online only. "
                       f"{'Published' if apply_changes else 'Would publish'} {len(fixed)}, "
-                      f"{len(bad)} failed.", shop_url=shop_url)
+                      f"{len(not_kept)} not kept by Shopify, {len(bad)} failed.", shop_url=shop_url)
     except Exception as e:
         log_event('Self-Heal', 'Warning', f"POS publication check failed: {e}", shop_url=shop_url)
 

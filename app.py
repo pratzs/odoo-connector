@@ -908,7 +908,9 @@ def run_inventory_sync(shop_url, force_clearance=False):
     """
     # A second concurrent inventory sync writes the same inventory levels with
     # staler numbers. Harmless at 30-minute spacing, a real race at 5.
-    with acquire_distributed_lock(f"inv_sync_{shop_url}", timeout=3600) as got:
+    # Short expiry: a deploy that kills a running sync leaves this lock behind,
+    # and every stock sync is skipped until it lapses. A run takes ~5 minutes.
+    with acquire_distributed_lock(f"inv_sync_{shop_url}", timeout=900) as got:
         if not got:
             with app.app_context():
                 log_event('Inventory', 'Info',
