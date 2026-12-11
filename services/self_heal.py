@@ -176,6 +176,10 @@ def _active_not_on_pos():
         if not batch:
             break
         for p in batch:
+            # Shopify ignores the published_scope filter above and returns every
+            # active product, so check the field or all of them look online-only.
+            if getattr(p, 'published_scope', None) != 'web':
+                continue
             v = (p.variants or [None])[0]
             out.append({'id': p.id, 'title': p.title,
                         'sku': getattr(v, 'sku', None) if v else None})
@@ -193,9 +197,8 @@ POS_RETRY_DAYS = 7
 def _publish_to_pos(targets, shop_url):
     """Move 'web' products to 'global', checking Shopify actually kept it.
 
-    Shopify can accept the save and keep the product on 'web'. Without the
-    read-back every run redid the whole catalogue (~1,800 products, ~19 min on
-    the single worker). Returns (fixed, failed, not_kept, paused).
+    Capped and read back so it can never hold the single worker for long, even if
+    Shopify refuses the change. Returns (fixed, failed, not_kept, paused).
     """
     from utils import set_config
     paused_until = str(get_config('self_heal_pos_paused_until', '', shop_url=shop_url) or '')

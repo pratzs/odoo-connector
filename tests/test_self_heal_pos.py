@@ -46,3 +46,13 @@ def test_single_refused_product_is_not_retried(app_ctx, monkeypatch):
     saves.clear()
     heal._publish_to_pos(targets(3), SHOP)
     assert 2 not in saves
+
+
+def test_only_online_only_products_are_selected(monkeypatch):
+    class P:
+        def __init__(self, pid, scope):
+            self.id, self.published_scope, self.title, self.variants = pid, scope, 't', []
+
+    # Shopify returns everything, whatever filter is asked for.
+    monkeypatch.setattr(heal.shopify.Product, 'find', lambda **kw: [P(1, 'global'), P(2, 'web')])
+    assert [t['id'] for t in heal._active_not_on_pos()] == [2]
