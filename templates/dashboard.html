@@ -630,6 +630,32 @@
                             <div id="locationClearanceList" class="small text-muted">Select a company above first.</div>
                         </div>
 
+                        <div class="bg-light p-3 rounded border mt-3" id="clearancePicks">
+                            <label class="form-label-sm fw-semibold mb-1">Hand-picked Clearance</label>
+                            <div class="form-text mb-2">Put any product into clearance with its own discount. It sells only as the clearance copy, and the normal listing stays hidden until you remove it here or it sells out. A best-before date is required, and stock within the cutoff days is never sold.</div>
+                            <div class="row g-2 mb-2">
+                                <div class="col-md-3">
+                                    <select class="form-select form-select-sm" id="pickMode" onchange="pickModeChanged()">
+                                        <option value="search">Name or SKU</option>
+                                        <option value="collection">Collection</option>
+                                        <option value="tag">Tag</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-6">
+                                    <input type="text" class="form-control form-control-sm" id="pickText" placeholder="Product name or SKU">
+                                    <select class="form-select form-select-sm d-none" id="pickCollection"></select>
+                                </div>
+                                <div class="col-md-3">
+                                    <button type="button" class="btn btn-sm btn-primary w-100" onclick="findPicks()">Find products</button>
+                                </div>
+                            </div>
+                            <div id="pickResults" class="small"></div>
+                            <div class="mt-2 pt-2 border-top">
+                                <div class="small fw-semibold mb-1">In hand-picked clearance</div>
+                                <div id="pickList" class="small text-muted">Loading...</div>
+                            </div>
+                        </div>
+
                         <div class="bg-light p-3 rounded border mt-3">
                             <label class="form-label-sm fw-semibold mb-1">Manual Price Override</label>
                             <div class="form-text mb-2">Pin one SKU's clearance price by hand — skips the tiered discount for it, applies immediately (reactivates the mirror if it was drafted/paused), and stays until you clear it. Works even while clearance sync is disabled/paused.</div>
@@ -1706,6 +1732,112 @@ function saveSettings() {
         showToast("❌ " + err.message);
     });
 }
+
+// --- HAND-PICKED CLEARANCE ---
+const pickEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pickDate = d => d ? new Date(d + 'T00:00:00').toLocaleDateString('en-NZ', {day:'numeric', month:'short', year:'numeric'}) : 'No date';
+
+function pickCall(path, body) {
+    const opts = body ? { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) } : {};
+    return fetch(`/clearance/picks${path}?shop=${CURRENT_SHOP_URL}`, opts)
+        .then(r => r.json().then(d => { if (!r.ok) throw new Error(d.error || 'Request failed'); return d; }));
+}
+
+function pickModeChanged() {
+    const mode = document.getElementById('pickMode').value;
+    const text = document.getElementById('pickText'), coll = document.getElementById('pickCollection');
+    text.classList.toggle('d-none', mode === 'collection');
+    coll.classList.toggle('d-none', mode !== 'collection');
+    text.placeholder = mode === 'tag' ? 'Tag' : 'Product name or SKU';
+    if (mode === 'collection' && !coll.options.length) {
+        pickCall('/collections')
+            .then(d => coll.innerHTML = d.collections.map(c => `<option value="${pickEsc(c.id)}">${pickEsc(c.title)}</option>`).join(''))
+            .catch(e => showToast(e.message));
+    }
+}
+
+function findPicks() {
+    const mode = document.getElementById('pickMode').value;
+    const value = document.getElementById(mode === 'collection' ? 'pickCollection' : 'pickText').value.trim();
+    const el = document.getElementById('pickResults');
+    el.textContent = 'Checking stock and best-before dates...';
+    pickCall('/preview', { mode, value }).then(d => {
+        if (!d.items.length) { el.textContent = 'No linked products found.'; return; }
+        const rows = d.items.map(i => `
+            <tr class="${i.eligible ? '' : 'text-muted'}" data-sku="${pickEsc(i.sku)}" data-title="${pickEsc(i.title)}">
+              <td><input type="checkbox" class="pick-check" ${i.eligible ? '' : 'disabled'}></td>
+              <td>${pickEsc(i.title)}<br><code>${pickEsc(i.sku)}</code>${i.reason ? ' · ' + pickEsc(i.reason) : ''}</td>
+              <td>${i.qty}</td><td>${pickDate(i.best_before)}</td>
+              <td><input type="number" min="1" max="90" class="form-control form-control-sm pick-pct" style="width:80px" ${i.eligible ? '' : 'disabled'}></td>
+            </tr>`).join('');
+        el.innerHTML = `
+            ${d.capped ? '<div class="text-warning">Showing the first 250 products.</div>' : ''}
+            <div class="d-flex gap-2 align-items-center my-1">
+              <button type="button" class="btn btn-sm btn-outline-secondary" onclick="tickAllPicks()">Select all</button>
+              <input type="number" min="1" max="90" id="pickBulkPct" class="form-control form-control-sm" style="width:90px" placeholder="% off">
+              <button type="button" class="btn btn-sm btn-outline-secondary" onclick="fillPickPct()">Set % on selected</button>
+              <button type="button" class="btn btn-sm btn-success ms-auto" onclick="addPicks()">Put selected into clearance</button>
+            </div>
+            <div style="max-height:360px;overflow:auto"><table class="table table-sm align-middle">
+              <thead><tr><th></th><th>Product</th><th>Qty</th><th>Best before</th><th>% off</th></tr></thead>
+              <tbody>${rows}</tbody></table></div>`;
+    }).catch(e => el.textContent = e.message);
+}
+
+function tickAllPicks() { document.querySelectorAll('#pickResults .pick-check:not(:disabled)').forEach(c => c.checked = true); }
+
+function fillPickPct() {
+    const v = document.getElementById('pickBulkPct').value;
+    document.querySelectorAll('#pickResults .pick-check:checked').forEach(c => c.closest('tr').querySelector('.pick-pct').value = v);
+}
+
+function addPicks() {
+    const items = [...document.querySelectorAll('#pickResults .pick-check:checked')].map(c => {
+        const tr = c.closest('tr');
+        return { sku: tr.dataset.sku, title: tr.dataset.title, pct: tr.querySelector('.pick-pct').value };
+    });
+    if (!items.length) { showToast('Select at least one product.'); return; }
+    if (items.some(i => !(i.pct >= 1 && i.pct <= 90))) { showToast('Give every selected product a discount from 1 to 90.'); return; }
+    if (!confirm(`Put ${items.length} product(s) into clearance? Their normal listings will be hidden.`)) return;
+    pickCall('/add', { items }).then(d => {
+        showToast(d.message + (d.rejected.length ? ` ${d.rejected.length} skipped.` : ''));
+        document.getElementById('pickResults').innerHTML = d.rejected.map(r => `<div class="text-danger"><code>${pickEsc(r[0])}</code> ${pickEsc(r[1])}</div>`).join('');
+        loadPicks();
+    }).catch(e => showToast(e.message));
+}
+
+const PICK_STATUS = { live: 'On sale', pending: 'Updating', blocked_date: 'Hidden: too close to best before', no_date: 'Hidden: no best-before date' };
+
+function loadPicks() {
+    const el = document.getElementById('pickList');
+    if (!el) return;
+    pickCall('').then(d => {
+        if (!d.picks.length) { el.textContent = 'Nothing picked.'; return; }
+        el.innerHTML = '<table class="table table-sm align-middle"><thead><tr><th>Product</th><th>Best before</th><th>Status</th><th>% off</th><th></th></tr></thead><tbody>' +
+            d.picks.map(p => `
+              <tr data-sku="${pickEsc(p.sku)}">
+                <td>${pickEsc(p.title)}<br><code>${pickEsc(p.sku)}</code></td>
+                <td>${pickDate(p.best_before)}</td>
+                <td>${d.enabled ? (PICK_STATUS[p.status] || pickEsc(p.status)) : 'Clearance paused'}</td>
+                <td><input type="number" min="1" max="90" value="${p.pct}" class="form-control form-control-sm" style="width:80px"></td>
+                <td><button type="button" class="btn btn-sm btn-outline-primary py-0" onclick="savePick(this)">Save</button>
+                    <button type="button" class="btn btn-sm btn-outline-danger py-0" onclick="removePick(this)">Remove</button></td>
+              </tr>`).join('') + '</tbody></table>';
+    }).catch(() => el.textContent = 'Could not load the list.');
+}
+
+function savePick(btn) {
+    const tr = btn.closest('tr');
+    pickCall('/update', { sku: tr.dataset.sku, pct: tr.querySelector('input').value })
+        .then(d => showToast(d.message)).catch(e => showToast(e.message));
+}
+
+function removePick(btn) {
+    const sku = btn.closest('tr').dataset.sku;
+    if (!confirm(`Remove ${sku} from clearance? The normal listing comes back at full price.`)) return;
+    pickCall('/remove', { sku }).then(d => { showToast(d.message); loadPicks(); }).catch(e => showToast(e.message));
+}
+document.addEventListener('DOMContentLoaded', loadPicks);
 
 // --- MANUAL ACTIONS & MODALS ---
 function triggerAction(url, method='GET') {

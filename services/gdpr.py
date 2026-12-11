@@ -19,7 +19,7 @@ from email.message import EmailMessage
 from sqlalchemy import func, or_
 
 from models import (
-    db, AppSetting, ClearanceMirror, CustomerMap, FailedSyncOrder,
+    db, AppSetting, ClearanceMirror, ClearanceSelection, CustomerMap, FailedSyncOrder,
     ProcessedOrder, ProductMap, Shop, SyncHealth, SyncLog,
 )
 
@@ -340,7 +340,7 @@ def redact_customer(shop_url, payload):
 # so order only matters for readability; Shop goes last.
 SHOP_SCOPED_MODELS = (
     CustomerMap, FailedSyncOrder, ProcessedOrder, SyncHealth, SyncLog,
-    ProductMap, ClearanceMirror, AppSetting, Shop,
+    ProductMap, ClearanceMirror, ClearanceSelection, AppSetting, Shop,
 )
 
 

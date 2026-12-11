@@ -73,6 +73,7 @@ import shopify
 from datetime import datetime
 
 from models import db, ProductMap, ClearanceMirror
+from services import clearance_manual as manual
 from utils import (
     get_odoo_connection, log_event, setup_shopify_session,
     get_config, set_config, get_shop_company_id,
@@ -327,6 +328,8 @@ def _reactivate_base_if_ours(shop_url, row):
        it and the product stayed hidden permanently.
     """
     if not row.base_drafted:
+        return
+    if manual.is_held(shop_url, row.base_sku):
         return
     # Resolve fresh by SKU (ignore any stale/wrong cached id).
     prod = _get_base_shopify_product(row.base_sku)
@@ -646,6 +649,19 @@ def _upsert_mirror(shop_url, pid, base_sku, clr_sku, info,
     return created
 
 
+def _hold_blocked_pick(shop_url, pid, sel, suffix):
+    """A picked product with nothing sellable (too close to its best-before):
+    keep the normal listing hidden. Its copy is drafted by _zero_out_stale."""
+    row = ClearanceMirror.query.filter_by(shop_url=shop_url, base_sku=sel.base_sku).first()
+    if not row:
+        row = ClearanceMirror(shop_url=shop_url, base_sku=sel.base_sku,
+                              clr_sku=f"{sel.base_sku}{suffix}", odoo_product_id=pid,
+                              is_active=False, base_drafted=False)
+        db.session.add(row)
+    if not row.base_drafted:
+        _draft_base_product(shop_url, sel.base_sku, row)
+
+
 def _zero_out_stale(shop_url, active_base_skus, shopify_location_id):
     """Any previously-active mirror whose base SKU no longer has clearance
     stock is zeroed and drafted (kept, not deleted, so it can come back)."""
@@ -730,8 +746,8 @@ def deactivate_clearance_mirrors(shop_url):
         log_event('Clearance', 'Error', 'Deactivate failed: no active Shopify location found.', shop_url=shop_url)
         return -1
 
-    drafted = _zero_out_stale(shop_url, set(), shopify_location_id)
     set_config('clearance_enabled', False, shop_url=shop_url)
+    drafted = _zero_out_stale(shop_url, set(), shopify_location_id)
 
     log_event('Clearance', 'Success',
               f"Clearance paused — {drafted} mirror(s) drafted/hidden, sync disabled. "
@@ -801,6 +817,14 @@ def perform_clearance_sync(shop_url):
             continue
         base_by_pid.setdefault(m.odoo_product_id, m.sku)
 
+    # Hand-picked products: remember which Odoo product each one is.
+    picked = manual.selections_by_sku(shop_url)
+    picked_by_pid = {}
+    for m in maps:
+        if m.sku in picked:
+            picked_by_pid[m.odoo_product_id] = picked[m.sku]
+            base_by_pid[m.odoo_product_id] = m.sku
+
     all_pids = list(base_by_pid.keys())
     if not all_pids:
         log_event('Clearance', 'Info', 'No mapped products to check.', shop_url=shop_url)
@@ -819,6 +843,18 @@ def perform_clearance_sync(shop_url):
     except Exception as e:
         log_event('Clearance', 'Error', f"Odoo clearance stock fetch failed: {e}", shop_url=shop_url)
         return
+
+    # Hand-picked products also sell from their normal-location stock.
+    picks_readable = False
+    target, exclude, _ = manual.stock_locations(shop_url)
+    exclude = exclude + clearance_locs   # never count the same stock twice
+    if picked_by_pid and target:
+        try:
+            quants = quants + manual.fetch_normal_quants(odoo, picked_by_pid.keys(), target, exclude)
+            picks_readable = True
+        except Exception as e:
+            log_event('Clearance', 'Warning',
+                      f"Normal-stock read failed, hand-picked items left as they are: {e}", shop_url=shop_url)
 
     # Keep quantity per LOT (not aggregated yet) — the expiry cutoff below needs
     # to exclude specific lots' quantity, not just tag the product with a date.
@@ -884,6 +920,27 @@ def perform_clearance_sync(shop_url):
                   f"{total_excluded_units:.0f} unit(s) excluded from sale — expired or expiring too soon. "
                   f"{fully_blocked} product(s) fully removed from Clearance.",
                   shop_url=shop_url)
+
+    # Decide what each hand-picked product may do this run.
+    held_skus = set()       # leave the copy exactly as it is
+    if picked and not picks_readable:
+        for pid, sel in picked_by_pid.items():
+            pid_qty.pop(pid, None)
+            held_skus.add(sel.base_sku)
+    elif picks_readable:
+        for pid, sel in list(picked_by_pid.items()):
+            rows = pid_lot_rows.get(pid, [])
+            verdict = manual.judge(sum(q for _, q in rows), pid_qty.get(pid, 0),
+                                   excluded_products.get(pid, 0), undated_products.get(pid, 0))
+            if verdict == 'stocked_out':
+                picked_by_pid.pop(pid)
+                manual.end_selection(shop_url, sel, 'stocked out')
+                continue
+            sel.status = verdict
+            sel.best_before = pid_expiry.get(pid)
+            if verdict != manual.STATUS_LIVE:
+                _hold_blocked_pick(shop_url, pid, sel, suffix)
+        db.session.commit()
 
     in_stock_pids = [pid for pid, q in pid_qty.items() if q > 0]
 
@@ -973,6 +1030,9 @@ def perform_clearance_sync(shop_url):
                 days_left = None
         discount_pct = (_discount_pct_for_days(days_left, tier_pct_30, tier_pct_60, tier_pct_90)
                         if days_left is not None else tier_pct_90)
+        pick = picked_by_pid.get(pid)
+        if pick is not None:
+            discount_pct = float(pick.discount_pct)
         price_factor = max(0.0, 1.0 - discount_pct / 100.0)
 
         base_price = float(info.get('list_price') or 0.0)
@@ -980,6 +1040,8 @@ def perform_clearance_sync(shop_url):
         clr_sku = f"{base_sku}{suffix}"
 
         normal_qty = normal_stock.get(pid, 0.0) if manage_base else None
+        if pick is not None:
+            normal_qty = 0   # picked products sell only as clearance
         try:
             _upsert_mirror(shop_url, pid, base_sku, clr_sku, info,
                            clr_price, base_price, final_qty, pid_expiry.get(pid),
@@ -991,7 +1053,7 @@ def perform_clearance_sync(shop_url):
             log_event('Clearance', 'Warning',
                       f"Mirror upsert failed for {base_sku}: {e}", shop_url=shop_url)
 
-    drafted = _zero_out_stale(shop_url, active_base_skus, shopify_location_id)
+    drafted = _zero_out_stale(shop_url, active_base_skus | held_skus, shopify_location_id)
 
     log_event('Clearance', 'Success',
               f"Clearance sync complete. {processed} mirror(s) live, {drafted} drafted (stock gone).",

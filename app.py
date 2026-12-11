@@ -1768,6 +1768,85 @@ def search_products_endpoint():
     return jsonify({"results": results})
 
 
+def _queue_clearance(shop_url):
+    q_critical.enqueue(run_clearance_sync, shop_url, job_timeout=3600)
+
+
+@app.route('/clearance/picks', methods=['GET'])
+@require_shopify_session
+def list_clearance_picks_endpoint():
+    from services import clearance_manual as manual
+    shop_url = request.args.get('shop')
+    return jsonify({"picks": manual.list_selections(shop_url),
+                    "enabled": manual.clearance_enabled(shop_url)})
+
+
+@app.route('/clearance/picks/collections', methods=['GET'])
+@require_shopify_session
+def clearance_pick_collections_endpoint():
+    from services import clearance_manual as manual
+    try:
+        return jsonify({"collections": manual.list_collections()})
+    except Exception as e:
+        return jsonify({"error": f"Could not load collections: {e}"}), 502
+
+
+@app.route('/clearance/picks/preview', methods=['POST'])
+@require_shopify_session
+def preview_clearance_picks_endpoint():
+    """Read-only: which products match, with stock and best-before."""
+    from services import clearance_manual as manual
+    data = request.get_json(silent=True) or {}
+    mode, value = data.get('mode'), (data.get('value') or '').strip()
+    if mode not in ('search', 'collection', 'tag') or len(value) < 2:
+        return jsonify({"error": "Choose a collection, or type a tag, name or SKU."}), 400
+    try:
+        items, capped = manual.preview(request.args.get('shop'), mode, value)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 502
+    return jsonify({"items": items, "capped": capped})
+
+
+@app.route('/clearance/picks/add', methods=['POST'])
+@require_shopify_session
+def add_clearance_picks_endpoint():
+    from services import clearance_manual as manual
+    shop_url = request.args.get('shop')
+    if not manual.clearance_enabled(shop_url):
+        return jsonify({"error": "Clearance is switched off. Turn it on in Settings first."}), 400
+    try:
+        added, rejected = manual.add_selections(shop_url, (request.get_json(silent=True) or {}).get('items') or [])
+    except Exception as e:
+        return jsonify({"error": str(e)}), 502
+    if added:
+        _queue_clearance(shop_url)
+    return jsonify({"added": added, "rejected": rejected,
+                    "message": f"{len(added)} added. The store updates in a few minutes."})
+
+
+@app.route('/clearance/picks/update', methods=['POST'])
+@require_shopify_session
+def update_clearance_pick_endpoint():
+    from services import clearance_manual as manual
+    shop_url = request.args.get('shop')
+    data = request.get_json(silent=True) or {}
+    if not manual.set_pct(shop_url, data.get('sku'), data.get('pct')):
+        return jsonify({"error": "Discount must be between 1 and 90."}), 400
+    _queue_clearance(shop_url)
+    return jsonify({"message": "Discount saved. The store updates in a few minutes."})
+
+
+@app.route('/clearance/picks/remove', methods=['POST'])
+@require_shopify_session
+def remove_clearance_pick_endpoint():
+    from services import clearance_manual as manual
+    shop_url = request.args.get('shop')
+    if not manual.remove_selection(shop_url, (request.get_json(silent=True) or {}).get('sku')):
+        return jsonify({"error": "Not found."}), 404
+    _queue_clearance(shop_url)
+    return jsonify({"message": "Removed. The normal listing comes back in a few minutes."})
+
+
 @app.route('/clearance/manual_prices', methods=['GET'])
 @require_shopify_session
 def list_clearance_manual_prices_endpoint():
@@ -3007,6 +3086,13 @@ def save_settings():
 
         for key, value in data.items():
             if key in ignore_fields: continue
+
+            # An empty location list is what a form sends when Odoo locations
+            # failed to load. Never let that wipe a working setup.
+            if key in ('inventory_locations', 'inventory_locations_exclude', 'clearance_locations') \
+                    and not value and get_config(key, [], shop_url=shop_url):
+                log_event('Settings', 'Warning', f'Ignored an empty {key}: the saved list was kept.', shop_url=shop_url)
+                continue
 
             # Save as JSON string
             val_str = json.dumps(value) 

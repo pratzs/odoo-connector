@@ -6,7 +6,7 @@ Run: python -m pytest tests/
 import json
 
 from models import (
-    db, AppSetting, ClearanceMirror, CustomerMap, FailedSyncOrder,
+    db, AppSetting, ClearanceMirror, ClearanceSelection, CustomerMap, FailedSyncOrder,
     ProcessedOrder, ProductMap, Shop, SyncHealth, SyncLog,
 )
 from services import gdpr
@@ -35,6 +35,7 @@ def seed():
         db.session.add(ProcessedOrder(shop_url=shop, shopify_id="5001"))
         db.session.add(ProductMap(shop_url=shop, shopify_variant_id="1", odoo_product_id=1, sku="S1"))
         db.session.add(ClearanceMirror(shop_url=shop, base_sku="S1", clr_sku="S1-CLR", odoo_product_id=1))
+        db.session.add(ClearanceSelection(shop_url=shop, base_sku="S1", discount_pct=10))
         db.session.add(SyncHealth(shop_url=shop, entity="orders", last_error=f"bad {EMAIL}"))
         db.session.add(AppSetting(shop_url=shop, key="smtp_pass", value="enc"))
     # Another customer in SHOP who must survive a redact.

@@ -103,6 +103,22 @@ class ClearanceMirror(db.Model):
     # until cleared (set back to NULL).
     manual_price          = db.Column(db.Numeric(10, 2), nullable=True)
 
+class ClearanceSelection(db.Model):
+    """A product staff hand-picked for clearance (services/clearance_manual.py).
+    While the row exists the product sells only as its clearance copy."""
+    __tablename__ = 'clearance_selection'
+    __table_args__ = (
+        db.UniqueConstraint('shop_url', 'base_sku', name='uq_clearance_selection_shop_sku'),
+    )
+    id           = db.Column(db.Integer, primary_key=True)
+    shop_url     = db.Column(db.String(255), index=True, nullable=False)
+    base_sku     = db.Column(db.String(50), index=True, nullable=False)
+    title        = db.Column(db.String(255), nullable=True)
+    discount_pct = db.Column(db.Float, nullable=False)
+    best_before  = db.Column(db.String(10), nullable=True)
+    status       = db.Column(db.String(20), default='pending')
+    added_at     = db.Column(db.DateTime, default=datetime.utcnow)
+
 class CustomerMap(db.Model):
     __tablename__ = 'customer_map'
     id = db.Column(db.Integer, primary_key=True)
