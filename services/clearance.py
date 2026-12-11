@@ -937,7 +937,7 @@ def perform_clearance_sync(shop_url):
                 manual.end_selection(shop_url, sel, 'stocked out')
                 continue
             sel.status = verdict
-            sel.best_before = pid_expiry.get(pid)
+            sel.best_before = pid_expiry.get(pid) or manual.any_date(rows, lot_expiry)
             if verdict != manual.STATUS_LIVE:
                 _hold_blocked_pick(shop_url, pid, sel, suffix)
         db.session.commit()

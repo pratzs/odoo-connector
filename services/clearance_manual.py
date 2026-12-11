@@ -107,6 +107,11 @@ def quant_rows(quants):
     return out
 
 
+def any_date(rows, lot_expiry):
+    """Soonest best-before on any stocked lot, sellable or not, for display."""
+    return min((lot_expiry[l] for l, q in rows if q > 0 and l in lot_expiry), default=None)
+
+
 def judge(total_qty, sellable_qty, excluded_qty, undated_qty):
     """What one picked product may do. Pure.
     Returns 'stocked_out', STATUS_LIVE, STATUS_BLOCKED_DATE or STATUS_NO_DATE."""
@@ -231,7 +236,7 @@ def check_products(shop_url, sku_titles):
             reason = 'Not linked to Odoo'
         if sku in picked:
             reason = 'Already in hand-picked clearance'
-        out.append({'sku': sku, 'title': title, 'qty': sellable, 'best_before': best_before,
+        out.append({'sku': sku, 'title': title, 'qty': sellable, 'best_before': best_before or any_date(item_rows, expiry),
                     'eligible': not reason, 'reason': reason})
     return out
 

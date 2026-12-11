@@ -136,6 +136,7 @@ def test_stays_hidden_when_it_becomes_too_close_to_date(world):
     assert 'SKU1' not in world.sales
     assert world.bases['SKU1'].status == 'draft'
     assert manual.list_selections(SHOP)[0]['status'] == 'blocked_date'
+    assert manual.list_selections(SHOP)[0]['best_before'] == day(10)
 
 
 def test_stock_out_ends_the_pick_and_restores_normal_listing(world, monkeypatch):
