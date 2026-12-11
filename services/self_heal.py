@@ -328,7 +328,7 @@ def reconcile_stock(shop_url):
 
     # 1. Every active Shopify variant and the quantity it currently shows.
     variants = {}
-    page = shopify.Product.find(limit=250, status='active')
+    page = shopify.Product.find(limit=250, status='active', fields='id,variants')
     while page:
         for p in page:
             for v in p.variants:

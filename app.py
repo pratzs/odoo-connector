@@ -450,7 +450,7 @@ def perform_inventory_sync(shop_url):
         # Full Shopify Product objects (with images, metafields, etc.) are ~100x larger.
         shopify_variants = {}  # sku -> {'inventory_item_id': int, 'inventory_quantity': int}
         try:
-            page = shopify.Product.find(limit=250, status='active')
+            page = shopify.Product.find(limit=250, status='active', fields='id,variants')
             while page:
                 for p in page:
                     for v in p.variants:
